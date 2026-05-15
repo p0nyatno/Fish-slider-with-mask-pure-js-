@@ -1,0 +1,614 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Carousel — child selector support (auto attributes)</title>
+<style>
+/* минимальные стили, только нужное для работы */
+html,body{height:100%;margin:0;}
+
+.carousel{
+  width:100%;
+  height:100vh;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  overflow:hidden;
+  position:relative;
+}
+
+/* viewport — маска назначается из JS */
+.viewport{
+  width:100%;
+  height:100%;
+  position:relative;
+  overflow:hidden;
+}
+
+/* stage/strip/карточки — базовая позиция и переменные */
+.carousel .stage{ position:relative; width:100%; height:100%; perspective:1600px; transform-style:preserve-3d; }
+.carousel .strip{ position:absolute; left:0; top:50%; transform:translateY(-50%); height:var(--item-h,540px); transform-style:preserve-3d; will-change:transform; }
+
+.carousel-item{
+  position:absolute;
+  width:var(--item-w,360px);
+  height:var(--item-h,540px);
+  box-sizing:border-box;
+  overflow:hidden;
+  backface-visibility:hidden;
+  transform-origin:center center;
+  transition: transform 120ms linear;
+  will-change: transform, left;
+  user-select:none;
+}
+
+.carousel-item img{ width:100%; height:100%; object-fit:cover; display:block;}
+</style>
+</head>
+<body>
+
+<!-- Пример: элементы с классом .slide могут быть в любом месте — их найдут и перенесут -->
+<div class="uc-slide"><img src="https://optim.tildacdn.com/tild3639-6134-4665-b066-323631383532/-/cover/385x578/center/center/-/format/webp/karsten-winegeart-X2.jpg.webp"></div>
+<div class="uc-slide">
+	<h1>Привет, я с кнопкой</h1>
+	<button>А я кнопка</button>
+</div>
+
+
+
+<!-- Carousel: указываем класс детей через data-child-class="slide" -->
+<div class="carousel" id="myCarousel"
+	data-child-class="uc-slide" data-mask-ry-factor="">
+</div>
+
+<script>
+
+const DEFAULTS = {
+	maxAngle: "120",
+	scaleFactor: "0.5",
+	zFactor: "0",
+}
+/* -----------------------
+   SVG defs + mask factory (JS-injected)
+   ----------------------- */
+let _defsSvg = null;
+let _maskCounter = 0;
+function ensureDefsSvg() {
+  if (_defsSvg) return _defsSvg;
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('width', '0');
+  svg.setAttribute('height', '0');
+  svg.style.position = 'absolute';
+  svg.style.left = '-9999px';
+  svg.setAttribute('aria-hidden', 'true');
+  const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
+  svg.appendChild(defs);
+  document.body.appendChild(svg);
+  _defsSvg = svg;
+  return _defsSvg;
+}
+
+function createMaskForCarousel(carousel) {
+  const svg = ensureDefsSvg();
+  const defs = svg.querySelector('defs');
+
+  _maskCounter += 1;
+  const uid = 'c' + (_maskCounter + Math.floor(Math.random()*9999));
+  const maskId = `holeMask-${uid}`;
+
+  const mask = document.createElementNS('http://www.w3.org/2000/svg', 'mask');
+  mask.setAttribute('id', maskId);
+  mask.setAttribute('maskUnits', 'objectBoundingBox');
+  mask.setAttribute('maskContentUnits', 'objectBoundingBox');
+
+  const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  rect.setAttribute('x', '0'); rect.setAttribute('y', '0'); rect.setAttribute('width', '1'); rect.setAttribute('height', '1'); rect.setAttribute('fill', 'white');
+  mask.appendChild(rect);
+
+  const topEllipse = document.createElementNS('http://www.w3.org/2000/svg', 'ellipse');
+  topEllipse.setAttribute('id', `topEllipse-${uid}`);
+  topEllipse.setAttribute('cx', '0.5'); topEllipse.setAttribute('cy', '0.0'); topEllipse.setAttribute('rx', '0.75'); topEllipse.setAttribute('ry', '0.18'); topEllipse.setAttribute('fill', 'black');
+  mask.appendChild(topEllipse);
+
+  const bottomEllipse = document.createElementNS('http://www.w3.org/2000/svg', 'ellipse');
+  bottomEllipse.setAttribute('id', `bottomEllipse-${uid}`);
+  bottomEllipse.setAttribute('cx', '0.5'); bottomEllipse.setAttribute('cy', '1.0'); bottomEllipse.setAttribute('rx', '0.75'); bottomEllipse.setAttribute('ry', '0.18'); bottomEllipse.setAttribute('fill', 'black');
+  mask.appendChild(bottomEllipse);
+
+  defs.appendChild(mask);
+
+  carousel.__mask = { uid, maskId, topId: topEllipse.id, bottomId: bottomEllipse.id };
+  return carousel.__mask;
+}
+
+/* -----------------------
+   ensureStructure: создаёт viewport/stage/strip и переносит элементы
+   - переносит элементы, найденные по data-child-selector / data-child-class (по всему документу)
+   - затем переносит прямых детей .carousel-item из корня (если есть)
+   ----------------------- */
+function ensureStructure(root) {
+  // 1) viewport / stage / strip создание (как раньше)
+  let viewport = root.querySelector(':scope > .viewport');
+  if (!viewport) {
+    viewport = document.createElement('div');
+    viewport.className = 'viewport';
+    root.insertBefore(viewport, root.firstChild);
+  }
+
+  let stage = viewport.querySelector(':scope > .stage');
+  if (!stage) {
+    stage = document.createElement('div');
+    stage.className = 'stage';
+    viewport.appendChild(stage);
+  }
+
+  let strip = stage.querySelector(':scope > .strip');
+  if (!strip) {
+    strip = document.createElement('div');
+    strip.className = 'strip';
+    stage.appendChild(strip);
+  }
+
+  // 2) global child selector: найдем элементы по всему документу и перенесём сюда.
+  // можно указать data-child-selector (любой селектор) или data-child-class (имя класса без точки)
+  const ds = root.dataset;
+  let selector = null;
+  if (ds.childSelector) selector = ds.childSelector;
+  else if (ds.childClass) selector = '.' + ds.childClass.replace(/^\./, '');
+  if (selector) {
+    // ищем по всему документу
+    const matches = Array.from(document.querySelectorAll(selector));
+    matches.forEach(el => {
+      // если элемент уже внутри какой-то карусели — пропускаем
+      if (el.closest('.carousel')) return;
+      // если он уже был перемещён в этот strip — пропускаем
+      if (el.dataset && el.dataset._carouselMovedTo && el.dataset._carouselMovedTo === root.id) return;
+      // пометим и добавим класс .carousel-item, если его нет
+      if (!el.classList.contains('carousel-item')) el.classList.add('carousel-item');
+      el.dataset._carouselMovedTo = root.id || ('carousel-' + Math.floor(Math.random()*1e6));
+      strip.appendChild(el);
+    });
+  }
+
+  // 3) перенести прямых детей .carousel-item из корня (чтобы поддержать минимальную разметку)
+  const directItems = Array.from(root.querySelectorAll(':scope > .carousel-item'));
+  directItems.forEach(item => strip.appendChild(item));
+
+  // 4) если маска ещё не создана для этой карусели — создаём
+  if (!root.__mask) {
+    createMaskForCarousel(root);
+    const maskId = root.__mask && root.__mask.maskId;
+    if (maskId) {
+      viewport.style.mask = `url(#${maskId})`;
+      viewport.style.webkitMask = `url(#${maskId})`;
+      viewport.style.maskRepeat = 'no-repeat';
+      viewport.style.webkitMaskRepeat = 'no-repeat';
+      viewport.style.maskSize = '100% 100%';
+      viewport.style.webkitMaskSize = '100% 100%';
+    }
+  } else {
+    // если маска уже есть — убедимся что viewport привязан
+    const maskId = root.__mask.maskId;
+    viewport.style.mask = `url(#${maskId})`;
+    viewport.style.webkitMask = `url(#${maskId})`;
+  }
+
+  return { viewport, stage, strip };
+}
+
+/* -----------------------
+   Carousel (использует ensureStructure)
+   - теперь: если важные data-* не заданы, они автоматически создаются на элементе (root.dataset)
+   ----------------------- */
+class Carousel {
+  constructor(rootEl){
+    if(!(rootEl instanceof Element)) throw new Error('Root element required');
+    this.root = rootEl;
+
+    const structure = ensureStructure(this.root);
+    this.viewport = structure.viewport;
+    this.stage = structure.stage;
+    this.strip = structure.strip;
+
+    // Убедимся, что root имеет id — нужно для пометки перенесённых элементов
+    if(!this.root.id) this.root.id = 'carousel-' + Math.floor(Math.random()*1e6);
+
+    // Автоматически заполнить важные атрибуты data-*, если их нет
+    this.ensureDataAttributes();
+
+    const ds = this.root.dataset;
+    this.itemW = parseFloat(ds.itemW);
+    this.itemH = parseFloat(ds.itemH);
+    this.gap = parseFloat(ds.gap);
+    this.speed = parseFloat(ds.speed);
+    this.maxAngle = parseFloat(ds.maxAngle);
+    this.scaleFactor = parseFloat(ds.scaleFactor);
+    this.zFactor = parseFloat(ds.zFactor);
+    this.direction = (ds.direction === 'right') ? 'right' : 'left';
+
+    this.items = [];
+    this.positions = [];
+    this.rafId = null;
+    this.paused = false;
+    this.lastTs = null;
+
+    this.maskRx = parseFloat(ds.maskRx);
+    this.maskRyFactor = parseFloat(ds.maskRyFactor);
+    this.maskOffset = parseFloat(ds.maskOffset);
+
+    this.setupStyles();
+    this.collectItems();
+    this.ensureFill();
+    this.layoutInitial();
+    this.bindEvents();
+    this.start();
+  }
+
+  // Создаёт разумные значения для data-атрибутов, если они не заданы
+     ensureDataAttributes(){
+    const ds = this.root.dataset;
+
+    // --- определим, просили ли мы "использовать размер strip"
+    const origItemWAttr = this.root.hasAttribute('data-item-w') ? this.root.getAttribute('data-item-w') : null;
+    const origItemHAttr = this.root.hasAttribute('data-item-h') ? this.root.getAttribute('data-item-h') : null;
+    if (!origItemWAttr) this.root.dataset._useStripW = '1';
+    if (origItemHAttr === '240') this.root.dataset._useStripH = '1';
+
+    const useStripW = this.root.dataset._useStripW === '1';
+    const useStripH = this.root.dataset._useStripH === '1';
+
+    // Определим образец элемента, если он уже есть
+    const sample = this.root.querySelector('.carousel-item') || document.querySelector('.carousel-item');
+    const vw = this.root.getBoundingClientRect().width || window.innerWidth;
+
+    // Попробуем получить размеры strip (если есть)
+    let stripRect = null;
+    try { stripRect = (this.strip && this.strip.getBoundingClientRect) ? this.strip.getBoundingClientRect() : null; } catch(e){ stripRect = null; }
+
+    // itemW: если не задан (или помечено на использование strip) — возьмём ширину strip (если есть), иначе старую логику
+    if (useStripW || !ds.itemW) {
+      let w = 360;
+      try {
+        if (useStripW && stripRect && stripRect.width > 40) {
+          w = Math.max(80, Math.round(stripRect.width));
+        } else if (sample) {
+          const r = sample.getBoundingClientRect();
+          if (r && r.width) w = Math.max(80, Math.round(r.width));
+        } else {
+          w = Math.max(80, Math.round(Math.min(vw*0.25, 360)));
+        }
+      } catch(e){}
+      this.root.dataset.itemW = String(w);
+    }
+
+    // itemH: если не задан или указан специально "240" в HTML (мы пометили _useStripH) — берём высоту strip (если есть)
+    if (useStripH || !ds.itemH) {
+      let h;
+      try {
+        if (useStripH && stripRect && stripRect.height > 30) {
+          h = Math.max(40, Math.round(stripRect.height));
+        } else if (sample) {
+          const r = sample.getBoundingClientRect();
+          if (r && r.height) h = Math.max(40, Math.round(r.height));
+        } else {
+          // если нет strip/образца — используем пропорцию от itemW
+          h = Math.round(parseFloat(this.root.dataset.itemW || ds.itemW) * 1.6);
+        }
+      } catch(e){
+        h = Math.round(parseFloat(this.root.dataset.itemW || ds.itemW) * 1.6);
+      }
+      this.root.dataset.itemH = String(h);
+    }
+
+    // gap: если не задан — 8% от itemW, минимум 8
+    if(!ds.gap){
+      const gap = Math.max(8, Math.round(parseFloat(this.root.dataset.itemW) * 0.08));
+      this.root.dataset.gap = String(gap);
+    }
+
+    // speed: пикселей в секунду; если не задан — привязать к ширине элемента
+    if(!ds.speed){
+      const speed = Math.max(30, Math.round(parseFloat(this.root.dataset.itemW) / 2));
+      this.root.dataset.speed = String(speed);
+    }
+
+    // maxAngle: градусы — по умолчанию 30
+    if(!ds.maxAngle){ this.root.dataset.maxAngle = DEFAULTS.maxAngle; }
+
+    // scaleFactor: насколько увеличиваются крайние элементы — по умолчанию 0.17
+    if(!ds.scaleFactor){ this.root.dataset.scaleFactor = DEFAULTS.scaleFactor; }
+
+    // zFactor: глубина — по умолчанию 0
+    if(!ds.zFactor){ this.root.dataset.zFactor = DEFAULTS.zFactor}
+
+    // direction: left/right
+    if(!ds.direction){ this.root.dataset.direction = 'left'; }
+
+    // mask params
+    if(!ds.maskRx){ this.root.dataset.maskRx = String(0.9); }
+    if(!ds.maskRyFactor){ this.root.dataset.maskRyFactor = String(0.9); }
+    if(!ds.maskOffset){ this.root.dataset.maskOffset = String(0.9); }
+  }
+
+  setupStyles(){
+    this.root.style.setProperty('--item-w', this.itemW + 'px');
+    this.root.style.setProperty('--item-h', this.itemH + 'px');
+    this.root.style.setProperty('--gap', this.gap + 'px');
+  }
+
+  collectItems(){
+    this.items = Array.from(this.strip.querySelectorAll('.carousel-item'));
+  }
+
+  ensureFill(){
+    this.collectItems();
+    const vw = this.viewport.getBoundingClientRect().width || window.innerWidth;
+    let total = this.items.length * (this.itemW + this.gap);
+    let clones = 0;
+    for(let i=0; total < (vw + this.itemW + this.gap) * 1.4 && clones < 200; i++){
+      if (this.items.length === 0) break;
+      const toClone = this.items[i % this.items.length];
+      const clone = toClone.cloneNode(true);
+      this.strip.appendChild(clone);
+      clones++;
+      this.collectItems();
+      total = this.items.length * (this.itemW + this.gap);
+    }
+  }
+
+  layoutInitial(){
+    this.collectItems();
+    this.positions = [];
+    let x = 0;
+    for(let i=0;i<this.items.length;i++){
+      const el = this.items[i];
+      el.style.width = this.itemW + 'px';
+      el.style.height = this.itemH + 'px';
+      el.style.left = x + 'px';
+      el.style.top = '0px';
+      this.positions.push(x);
+      x += this.itemW + this.gap;
+    }
+    this.strip.style.width = Math.max(x, (this.viewport.getBoundingClientRect().width || window.innerWidth) + this.itemW*2) + 'px';
+    this.applyAllTransforms();
+  }
+
+  applyAllTransforms(){
+    const vr = this.viewport.getBoundingClientRect();
+    const centerX = vr.left + vr.width / 2;
+    const maxRange = vr.width/2 + this.itemW;
+    for(let i=0;i<this.items.length;i++){
+      this.applyTransformTo(this.items[i], this.positions[i], centerX, maxRange);
+    }
+  }
+
+  applyTransformTo(el, x, centerX, maxRange){
+    const itemCenterX = (this.viewport.getBoundingClientRect().left) + x + this.itemW/2;
+    let dx = itemCenterX - centerX;
+    let norm = dx / maxRange;
+    if(norm > 1) norm = 1;
+    if(norm < -1) norm = -1;
+    const angle = -norm * this.maxAngle;
+    const scale = 1 + Math.abs(norm) * this.scaleFactor;
+    const z = Math.abs(norm) * this.zFactor;
+    el.style.transform = `translateZ(${z}px) rotateY(${angle}deg) scale(${scale})`;
+    el.style.zIndex = String(Math.round((1 - Math.abs(norm)) * 1000 * -1 + Math.abs(norm)*2000));
+  }
+
+  start(){
+    this.lastTs = null;
+    this.stop();
+    this.rafId = requestAnimationFrame(this.tick.bind(this));
+  }
+
+  stop(){
+    if(this.rafId) cancelAnimationFrame(this.rafId);
+    this.rafId = null;
+  }
+
+  tick(ts){
+    if(!this.lastTs) this.lastTs = ts;
+    const dt = Math.min(50, ts - this.lastTs);
+    this.lastTs = ts;
+    if(!this.paused){
+      const deltaPx = (this.speed * dt) / 1000 * (this.direction === 'left' ? -1 : 1);
+      for(let i=0;i<this.positions.length;i++) this.positions[i] += deltaPx;
+
+      const leftThreshold = - (this.itemW + this.gap) * 1.05;
+      const rightThreshold = (this.items.length) * (this.itemW + this.gap) + (this.itemW + this.gap);
+      let maxPos = -Infinity, minPos = Infinity;
+      for(const p of this.positions){ if(p > maxPos) maxPos = p; if(p < minPos) minPos = p; }
+
+      if(this.direction === 'left'){
+        for(let i=0;i<this.positions.length;i++){
+          if(this.positions[i] < leftThreshold){
+            this.positions[i] = maxPos + this.itemW + this.gap;
+            maxPos = this.positions[i];
+          }
+        }
+      } else {
+        for(let i=0;i<this.positions.length;i++){
+          if(this.positions[i] > rightThreshold){
+            this.positions[i] = minPos - (this.itemW + this.gap);
+            minPos = this.positions[i];
+          }
+        }
+      }
+
+      const vr = this.viewport.getBoundingClientRect();
+      const centerX = vr.left + vr.width / 2;
+      const maxRange = vr.width/2 + this.itemW;
+      for(let i=0;i<this.items.length;i++){
+        const el = this.items[i];
+        const x = this.positions[i];
+        el.style.left = x + 'px';
+        this.applyTransformTo(el, x, centerX, maxRange);
+      }
+    }
+    this.rafId = requestAnimationFrame(this.tick.bind(this));
+  }
+
+  bindEvents(){
+    this.viewport.addEventListener('mouseenter', ()=>{ this.paused = true; });
+    this.viewport.addEventListener('mouseleave', ()=>{ this.paused = false; });
+    window.addEventListener('resize', this.debounce(()=>{ this.onResize(); }, 120));
+  }
+
+  onResize(){
+    this.itemW = parseFloat(getComputedStyle(this.root).getPropertyValue('--item-w')) || this.itemW;
+    this.itemH = parseFloat(getComputedStyle(this.root).getPropertyValue('--item-h')) || this.itemH;
+    this.gap = parseFloat(getComputedStyle(this.root).getPropertyValue('--gap')) || this.gap;
+    this.ensureDataAttributes(); // обновим data-* на случай изменения размеров
+    this.ensureFill();
+    this.layoutInitial();
+  }
+
+  debounce(fn, ms){
+    let t;
+    return (...a)=>{ clearTimeout(t); t = setTimeout(()=>fn(...a), ms); };
+  }
+}
+
+/* -----------------------
+   updateMasksForAllCarousels: подгоняет эллипсы под высоту item и viewport
+   Теперь вычисляет вертикальный радиус (ry) на основе МАКСИМАЛЬНОЙ высоты всех элементов carousel-item,
+   а не высоты первого элемента.
+   ----------------------- */
+function updateMasksForAllCarousels() {
+  document.querySelectorAll('.carousel').forEach(carousel => {
+    const maskInfo = carousel.__mask;
+    if (!maskInfo) return;
+    const viewport = carousel.querySelector(':scope > .viewport');
+    if (!viewport) return;
+
+    const topEllipse = document.getElementById(maskInfo.topId);
+    const bottomEllipse = document.getElementById(maskInfo.bottomId);
+    if (!topEllipse || !bottomEllipse) return;
+
+    const maskRxAttr = carousel.dataset.maskRx ? parseFloat(carousel.dataset.maskRx) : 0.75;
+    const maskRyFactor = carousel.dataset.maskRyFactor ? parseFloat(carousel.dataset.maskRyFactor) : 0.6;
+    // maskOffset теперь рассчитываем автоматически из высоты strip (будет игнорировать прежний data-mask-offset)
+    // но оставим параметр на случай fallback-а
+    const fallbackMaskOffset = carousel.dataset.maskOffset ? parseFloat(carousel.dataset.maskOffset) : 0.9;
+
+    const vh = viewport.getBoundingClientRect().height || 1;
+
+    // --- Новый блок: определяем МАКСИМАЛЬНУЮ высоту элемента среди всех .carousel-item внутри карусели
+    let maxItemH = 0;
+    try {
+      const items = Array.from(carousel.querySelectorAll('.carousel-item'));
+      for (const it of items) {
+        const r = it.getBoundingClientRect();
+        if (r && r.height && r.height > maxItemH) maxItemH = r.height;
+      }
+    } catch (e) { /* ignore */ }
+
+    // Если не удалось измерить элементы, берем значение из data/itemH как fallback
+    if (!maxItemH || maxItemH < 1) {
+      maxItemH = parseFloat(carousel.dataset.itemH) || parseFloat(getComputedStyle(carousel).getPropertyValue('--item-h')) || 540;
+    }
+
+    // Нормализуем в Number
+    maxItemH = Number(maxItemH);
+    if(!vh || !maxItemH) return;
+
+    // Получаем высоту strip в пикселях (если нет — fallback на maxItemH)
+    let stripEl = carousel.querySelector(':scope .strip');
+    let stripH = (stripEl && stripEl.getBoundingClientRect) ? stripEl.getBoundingClientRect().height : 0;
+    if (!stripH || stripH < 1) stripH = maxItemH;
+
+    // Нормированное расстояние между краями эллипсов (в единицах маски)
+    const ratio = stripH / vh; // желаемое "прозрачное" место между эллипсами (в единицах mask)
+
+    // первоначальный ry (на базе МАКСИМАЛЬНОЙ высоты элемента * factor)
+    let itemRatio = maxItemH / vh;
+    if(itemRatio > 0.98) itemRatio = 0.98;
+    if(itemRatio < 0.05) itemRatio = 0.05;
+
+    const minRy = 0.06;
+    const maxRy = 1;
+    let ry = Math.min(maxRy, Math.max(minRy, itemRatio * maskRyFactor));
+
+    // рассчитываем требуемое расстояние между центрами эллипсов
+    let desiredCenterDistance = ratio + 2 * ry;
+    let half = desiredCenterDistance / 2;
+
+    // допустимые границы центров (чтобы маска не уходила слишком далеко)
+    const minCenter = -0.2;
+    const maxCenter = 1.2;
+    const maxHalfAllowed = Math.min(0.5 - minCenter, maxCenter - 0.5); // обычно 0.7
+
+    // если не помещается — уменьшаем ry так, чтобы поместилось (при этом стараемся не опускать ниже minRy)
+    if (half > maxHalfAllowed) {
+      // хотим: desiredCenterDistance = 2 * maxHalfAllowed
+      // значит ry_new = maxHalfAllowed - ratio/2
+      const ryCandidate = maxHalfAllowed - (ratio / 2);
+      ry = Math.max(minRy, Math.min(maxRy, ryCandidate));
+      desiredCenterDistance = ratio + 2 * ry;
+      half = desiredCenterDistance / 2;
+    }
+
+    // Теперь ставим центры симметрично относительно 0.5
+    let cyTop = 0.5 - half;
+    let cyBottom = 0.5 + half;
+
+    // финальная защита — если по какой-то причине вышло за границы, просто зажать
+    cyTop = Math.max(minCenter, Math.min(0.5, cyTop));
+    cyBottom = Math.max(0.5, Math.min(maxCenter, cyBottom));
+
+    const rx = maskRxAttr;
+    // округлим для аккуратности
+    topEllipse.setAttribute('cx', '0.5');
+    topEllipse.setAttribute('cy', String(Number(cyTop.toFixed(4))));
+    topEllipse.setAttribute('rx', String(rx));
+    topEllipse.setAttribute('ry', String(Number(ry.toFixed(4))));
+
+    bottomEllipse.setAttribute('cx', '0.5');
+    bottomEllipse.setAttribute('cy', String(Number(cyBottom.toFixed(4))));
+    bottomEllipse.setAttribute('rx', String(rx));
+    bottomEllipse.setAttribute('ry', String(Number(ry.toFixed(4))));
+  });
+}
+
+/* -----------------------
+   Инициализация
+   ----------------------- */
+document.addEventListener('DOMContentLoaded', ()=>{
+  ensureDefsSvg();
+
+  // init carousels
+  document.querySelectorAll('.carousel').forEach(root=>{
+    try {
+      const c = new Carousel(root);
+      root.__carousel = c;
+    } catch(e){
+      console.error('Carousel init error', e);
+    }
+  });
+
+  // initial mask sizing
+  setTimeout(updateMasksForAllCarousels, 60);
+
+  // resize handling (debounced)
+  let t;
+  window.addEventListener('resize', ()=>{
+    clearTimeout(t);
+    t = setTimeout(()=> {
+      document.querySelectorAll('.carousel').forEach(c => { if(c.__carousel) c.__carousel.onResize(); });
+      updateMasksForAllCarousels();
+    }, 120);
+  });
+
+  // ResizeObserver: обновлять маски при изменениях размеров
+  document.querySelectorAll('.carousel').forEach(carousel=>{
+    const viewport = carousel.querySelector(':scope > .viewport');
+    if(!viewport) return;
+    const ro = new ResizeObserver(()=> updateMasksForAllCarousels());
+    ro.observe(viewport);
+    ro.observe(carousel);
+  });
+});
+</script>
+</body>
+</html>
